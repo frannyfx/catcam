@@ -31,11 +31,23 @@ format_bytes() {
 diskutil_bytes() {
   local info=$1
   local field=$2
-  printf '%s\n' "$info" | awk -v field="$field" -F '[()]' '
+  printf '%s\n' "$info" | awk -v field="$field" '
     index($0, field ":") {
-      value = $2
-      gsub(/ Bytes.*/, "", value)
-      gsub(/ /, "", value)
+      value = $0
+      count = split(value, parts, "(")
+
+      for (i = 2; i <= count; i++) {
+        if (parts[i] ~ /^[0-9][0-9]* Bytes\)/) {
+          sub(/ Bytes\).*$/, "", parts[i])
+          print parts[i]
+          exit
+        }
+      }
+
+      sub(/\(.*/, "", value)
+      sub(/^.*:[[:space:]]*/, "", value)
+      sub(/ Bytes.*$/, "", value)
+      gsub(/[[:space:]]/, "", value)
       print value
       exit
     }
@@ -61,23 +73,23 @@ compare_image_region() {
   local image_offset=$2
   local size=$3
   local target=$4
-  local block=4194304
-  local bs skip count
-
-  if [ $((image_offset % block)) -eq 0 ] && [ $((size % block)) -eq 0 ]; then
-    bs=4m
-    skip=$((image_offset / block))
-    count=$((size / block))
-  elif [ $((image_offset % 512)) -eq 0 ] && [ $((size % 512)) -eq 0 ]; then
-    bs=512
-    skip=$((image_offset / 512))
-    count=$((size / 512))
-  else
-    die "$label image region is not 512-byte aligned"
-  fi
+  local start status cmp_status
 
   info "comparing $label: $(format_bytes "$size")"
-  if xzcat "$image" | dd bs="$bs" skip="$skip" count="$count" 2>/dev/null | pv -f -s "$size" -pterb | sudo cmp -n "$size" - "$target"; then
+  set +e
+  if [ "$image_offset" -eq 0 ]; then
+    xzcat "$image" | head -c "$size" | pv -f -s "$size" -pterb | sudo cmp -n "$size" - "$target"
+    status=("${PIPESTATUS[@]}")
+    cmp_status=${status[3]}
+  else
+    start=$((image_offset + 1))
+    xzcat "$image" | tail -c "+$start" | head -c "$size" | pv -f -s "$size" -pterb | sudo cmp -n "$size" - "$target"
+    status=("${PIPESTATUS[@]}")
+    cmp_status=${status[4]}
+  fi
+  set -e
+
+  if [ "$cmp_status" -eq 0 ]; then
     return 0
   fi
 
@@ -124,7 +136,7 @@ esac
 disk_info="$(diskutil info "$disk")"
 printf '%s\n' "$disk_info"
 
-disk_size="$(printf '%s\n' "$disk_info" | awk -F '[()]' '/Disk Size:/ { gsub(/ Bytes.*/, "", $2); gsub(/ /, "", $2); print $2; exit }')"
+disk_size="$(diskutil_bytes "$disk_info" "Disk Size")"
 case "$disk_size" in
   "" | *[!0-9]* ) warn "could not determine disk size for $disk; continuing with byte comparison" ;;
   *)
