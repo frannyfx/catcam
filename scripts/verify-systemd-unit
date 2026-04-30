@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+unit="$ROOT/catcam/layer/catcam.rootfs-overlay/etc/systemd/system/mediamtx.service"
+[ -f "$unit" ] || die "unit not found: $unit"
+
+need_cmd systemd-analyze
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+install -D -m 0644 "$unit" "$tmp/etc/systemd/system/mediamtx.service"
+install -D -m 0755 /dev/null "$tmp/usr/local/bin/mediamtx"
+install -D -m 0644 /dev/null "$tmp/usr/local/etc/mediamtx.yml"
+
+for target in \
+  basic.target \
+  multi-user.target \
+  network-online.target \
+  shutdown.target \
+  sysinit.target; do
+  install -D -m 0644 /dev/null "$tmp/usr/lib/systemd/system/$target"
+  cat > "$tmp/usr/lib/systemd/system/$target" <<EOF
+[Unit]
+Description=$target test stub
+EOF
+done
+
+systemd-analyze verify --root="$tmp" mediamtx.service

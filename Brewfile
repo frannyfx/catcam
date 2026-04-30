@@ -1,0 +1,7 @@
+brew "coreutils"
+brew "gh"
+brew "jq"
+brew "lima"
+brew "pv"
+brew "qemu"
+brew "xz"

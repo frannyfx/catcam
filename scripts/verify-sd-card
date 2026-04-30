@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+disk=${1:-}
+image=${2:-}
+
+format_bytes() {
+  awk -v bytes="$1" '
+    BEGIN {
+      split("B KiB MiB GiB TiB", units, " ")
+      value = bytes + 0
+      unit = 1
+      while (value >= 1024 && unit < 5) {
+        value = value / 1024
+        unit++
+      }
+      if (unit == 1) {
+        printf "%d %s", bytes, units[unit]
+      } else {
+        printf "%.2f %s (%s bytes)", value, units[unit], bytes
+      }
+    }
+  '
+}
+
+diskutil_bytes() {
+  local info=$1
+  local field=$2
+  printf '%s\n' "$info" | awk -v field="$field" -F '[()]' '
+    index($0, field ":") {
+      value = $2
+      gsub(/ Bytes.*/, "", value)
+      gsub(/ /, "", value)
+      print value
+      exit
+    }
+  '
+}
+
+diskutil_mount_point() {
+  local info=$1
+  printf '%s\n' "$info" | awk -F ': *' '/Mount Point:/ { print $2; exit }'
+}
+
+require_bytes() {
+  local name=$1
+  local value=$2
+  case "$value" in
+    "" | *[!0-9]* ) die "could not determine $name" ;;
+  esac
+  [ "$value" -gt 0 ] 2>/dev/null || die "$name must be greater than zero: $value"
+}
+
+compare_image_region() {
+  local label=$1
+  local image_offset=$2
+  local size=$3
+  local target=$4
+  local block=4194304
+  local bs skip count
+
+  if [ $((image_offset % block)) -eq 0 ] && [ $((size % block)) -eq 0 ]; then
+    bs=4m
+    skip=$((image_offset / block))
+    count=$((size / block))
+  elif [ $((image_offset % 512)) -eq 0 ] && [ $((size % 512)) -eq 0 ]; then
+    bs=512
+    skip=$((image_offset / 512))
+    count=$((size / 512))
+  else
+    die "$label image region is not 512-byte aligned"
+  fi
+
+  info "comparing $label: $(format_bytes "$size")"
+  if xzcat "$image" | dd bs="$bs" skip="$skip" count="$count" 2>/dev/null | pv -f -s "$size" -pterb | sudo cmp -n "$size" - "$target"; then
+    return 0
+  fi
+
+  die "$label verification failed: card bytes differ from $image"
+}
+
+require_boot_file() {
+  local mount_point=$1
+  local path=$2
+  [ -e "$mount_point/$path" ] || die "BOOT is missing expected file: $path"
+}
+
+[ "$(uname -s)" = "Darwin" ] || die "SD card verifier is macOS-only"
+[ -n "$disk" ] || die "usage: make verify DISK=/dev/diskN [IMAGE=dist/file.img.xz]"
+
+case "$disk" in
+  /dev/disk[0-9]*) ;;
+  *) die "DISK must look like /dev/diskN, got: $disk" ;;
+esac
+
+case "$disk" in
+  *s[0-9]*) die "use the whole disk, not a partition: $disk" ;;
+esac
+
+if [ -z "$image" ]; then
+  image="$(ls -t "$ROOT"/dist/*.img.xz 2>/dev/null | head -n 1 || true)"
+fi
+
+[ -n "$image" ] || die "no image supplied and no dist/*.img.xz found"
+[ -f "$image" ] || die "image not found: $image"
+
+need_cmd cmp
+need_cmd diskutil
+need_cmd pv
+need_cmd xz
+need_cmd xzcat
+
+raw_size="$(xz --robot --list "$image" | awk -F '\t' '$1 == "totals" { print $5 }')"
+case "$raw_size" in
+  "" | *[!0-9]* ) die "could not determine uncompressed image size for: $image" ;;
+esac
+[ "$raw_size" -gt 0 ] 2>/dev/null || die "uncompressed image size must be greater than zero: $raw_size"
+
+disk_info="$(diskutil info "$disk")"
+printf '%s\n' "$disk_info"
+
+disk_size="$(printf '%s\n' "$disk_info" | awk -F '[()]' '/Disk Size:/ { gsub(/ Bytes.*/, "", $2); gsub(/ /, "", $2); print $2; exit }')"
+case "$disk_size" in
+  "" | *[!0-9]* ) warn "could not determine disk size for $disk; continuing with byte comparison" ;;
+  *)
+    if [ "$disk_size" -lt "$raw_size" ] 2>/dev/null; then
+      die "$disk is smaller than the image: $(format_bytes "$disk_size") < $(format_bytes "$raw_size")"
+    fi
+    ;;
+esac
+
+rawdisk="/dev/r$(basename "$disk")"
+boot_part="${disk}s1"
+root_part="${disk}s2"
+rawroot="/dev/r$(basename "$root_part")"
+
+boot_info="$(diskutil info "$boot_part")"
+root_info="$(diskutil info "$root_part")"
+
+boot_offset="$(diskutil_bytes "$boot_info" "Partition Offset")"
+boot_size="$(diskutil_bytes "$boot_info" "Disk Size")"
+root_offset="$(diskutil_bytes "$root_info" "Partition Offset")"
+root_size="$(diskutil_bytes "$root_info" "Disk Size")"
+
+require_bytes "BOOT partition offset for $boot_part" "$boot_offset"
+require_bytes "BOOT partition size for $boot_part" "$boot_size"
+require_bytes "root partition offset for $root_part" "$root_offset"
+require_bytes "root partition size for $root_part" "$root_size"
+
+if [ "$raw_size" -lt $((root_offset + root_size)) ] 2>/dev/null; then
+  die "image is smaller than the detected root partition end"
+fi
+
+info "selected image: $image"
+info "raw image size: $(format_bytes "$raw_size")"
+info "verifying against: $rawdisk"
+info "BOOT partition: $boot_part at $(format_bytes "$boot_offset"), size $(format_bytes "$boot_size")"
+info "root partition: $root_part at $(format_bytes "$root_offset"), size $(format_bytes "$root_size")"
+
+sudo -v
+
+compare_image_region "MBR and pre-BOOT region" 0 "$boot_offset" "$rawdisk"
+compare_image_region "root partition" "$root_offset" "$root_size" "$rawroot"
+
+boot_mount="$(diskutil_mount_point "$boot_info")"
+mounted_boot=0
+if [ -z "$boot_mount" ]; then
+  info "mounting BOOT read-only for file checks"
+  diskutil mount readOnly "$boot_part" >/dev/null
+  mounted_boot=1
+  boot_info="$(diskutil info "$boot_part")"
+  boot_mount="$(diskutil_mount_point "$boot_info")"
+fi
+
+[ -n "$boot_mount" ] || die "BOOT partition is not mounted and could not be mounted read-only"
+
+info "checking BOOT files at $boot_mount"
+for path in \
+  cmdline.txt \
+  config.txt \
+  initramfs8 \
+  kernel8.img \
+  start4.elf \
+  fixup4.dat \
+  bcm2711-rpi-4-b.dtb \
+  overlays/gpio-shutdown.dtbo; do
+  require_boot_file "$boot_mount" "$path"
+done
+
+grep -qw 'overlayroot=tmpfs' "$boot_mount/cmdline.txt" || die "BOOT cmdline.txt is missing overlayroot=tmpfs"
+grep -qw 'root=/dev/disk/by-slot/system' "$boot_mount/cmdline.txt" || die "BOOT cmdline.txt does not point at /dev/disk/by-slot/system"
+grep -qxF 'dtoverlay=gpio-shutdown' "$boot_mount/config.txt" || die "BOOT config.txt is missing dtoverlay=gpio-shutdown"
+
+if [ -e "$boot_mount/.Spotlight-V100" ] || [ -e "$boot_mount/.fseventsd" ]; then
+  warn "macOS metadata is present on BOOT; ignored for verification"
+fi
+
+if [ "$mounted_boot" -eq 1 ]; then
+  info "unmounting BOOT"
+  diskutil unmount "$boot_part" >/dev/null || warn "could not unmount $boot_part"
+fi
+
+info "SD card verification ok"

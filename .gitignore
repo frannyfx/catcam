@@ -1,0 +1,7 @@
+.cache/
+build/
+dist/
+site/catcam.env
+*.img
+*.img.xz
+.DS_Store

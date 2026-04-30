@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+load_versions
+
+[ "$(uname -s)" = "Linux" ] || die "vm-setup must run inside the Linux build VM"
+
+case "$(uname -m)" in
+  aarch64|arm64) ;;
+  *) die "build VM must be arm64/aarch64, got $(uname -m)" ;;
+esac
+
+need_cmd sudo
+
+RPI_IMAGE_GEN_DIR=${RPI_IMAGE_GEN_DIR:-"${XDG_CACHE_HOME:-"$HOME/.cache"}/catcam/rpi-image-gen"}
+export RPI_IMAGE_GEN_DIR
+
+SITE_CONFIG=${SITE_CONFIG:-"$ROOT/site/catcam.env"}
+load_optional_env_file "$SITE_CONFIG"
+validate_mirrors
+
+tmp_sources="$(mktemp)"
+cat > "$tmp_sources" <<EOF
+Types: deb
+URIs: $CATCAM_DEBIAN_MIRROR
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: $CATCAM_DEBIAN_SECURITY_MIRROR
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+if [ -f /etc/apt/sources.list.d/debian.sources ] && [ ! -f /etc/apt/sources.list.d/debian.sources.catcam.bak ]; then
+  sudo cp /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list.d/debian.sources.catcam.bak
+fi
+sudo install -m 0644 "$tmp_sources" /etc/apt/sources.list.d/debian.sources
+rm -f "$tmp_sources"
+
+export DEBIAN_FRONTEND=noninteractive
+sudo apt-get update
+sudo apt-get install -y \
+  ca-certificates \
+  curl \
+  file \
+  git \
+  gpg \
+  jq \
+  libguestfs-tools \
+  make \
+  rsync \
+  sudo \
+  systemd \
+  xz-utils
+
+bash "$ROOT/scripts/fetch-rpi-image-gen"
+
+marker="${XDG_CACHE_HOME:-"$HOME/.cache"}/catcam/.rpi-image-gen-deps-${RPI_IMAGE_GEN_REF}"
+if [ ! -f "$marker" ]; then
+  (cd "$RPI_IMAGE_GEN_DIR" && sudo ./install_deps.sh)
+  mkdir -p "$(dirname "$marker")"
+  touch "$marker"
+fi
+
+info "VM dependencies are ready"

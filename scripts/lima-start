@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+need_cmd limactl
+
+LIMA_INSTANCE=${LIMA_INSTANCE:-catcam}
+LIMA_IMAGE_URL=${LIMA_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-arm64.qcow2}
+SITE_CONFIG=${SITE_CONFIG:-"$ROOT/site/catcam.env"}
+GENERATED="$ROOT/.cache/lima/catcam.yaml"
+
+load_optional_env_file "$SITE_CONFIG"
+validate_mirrors
+
+mkdir -p "$(dirname "$GENERATED")"
+sed \
+  -e "s#__REPO_ROOT__#$ROOT#g" \
+  -e "s#__LIMA_IMAGE_URL__#$LIMA_IMAGE_URL#g" \
+  -e "s#__CATCAM_DEBIAN_MIRROR__#$CATCAM_DEBIAN_MIRROR#g" \
+  -e "s#__CATCAM_DEBIAN_SECURITY_MIRROR__#$CATCAM_DEBIAN_SECURITY_MIRROR#g" \
+  "$ROOT/lima/catcam.yaml" > "$GENERATED"
+
+if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$LIMA_INSTANCE"; then
+  limactl start "$LIMA_INSTANCE" >/dev/null
+else
+  limactl start --name="$LIMA_INSTANCE" "$GENERATED"
+fi
+
+limactl shell --workdir /workspaces/catcam "$LIMA_INSTANCE" true
+info "Lima VM '$LIMA_INSTANCE' is ready"

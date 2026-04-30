@@ -1,0 +1,15 @@
+paths:
+  camera:
+    source: publisher
+    sourceOnDemand: no
+
+    runOnInit: >
+      ffmpeg -f v4l2 -input_format mjpeg -video_size 1920x1080 -framerate 30 -i /dev/video0
+      -vf "vflip,hflip,format=yuv420p"
+      -c:v h264_v4l2m2m
+      -num_output_buffers 32 -num_capture_buffers 16
+      -b:v 4000k
+      -fps_mode passthrough
+      -f rtsp -pkt_size 1200
+      rtsp://localhost:$RTSP_PORT/$MTX_PATH
+    runOnInitRestart: yes

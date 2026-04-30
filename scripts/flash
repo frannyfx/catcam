@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+disk=${1:-}
+image=${2:-}
+
+format_bytes() {
+  awk -v bytes="$1" '
+    BEGIN {
+      split("B KiB MiB GiB TiB", units, " ")
+      value = bytes + 0
+      unit = 1
+      while (value >= 1024 && unit < 5) {
+        value = value / 1024
+        unit++
+      }
+      if (unit == 1) {
+        printf "%d %s", bytes, units[unit]
+      } else {
+        printf "%.2f %s (%s bytes)", value, units[unit], bytes
+      }
+    }
+  '
+}
+
+[ "$(uname -s)" = "Darwin" ] || die "flash helper is macOS-only"
+[ -n "$disk" ] || die "usage: make flash DISK=/dev/diskN [IMAGE=dist/file.img.xz]"
+
+case "$disk" in
+  /dev/disk[0-9]*) ;;
+  *) die "DISK must look like /dev/diskN, got: $disk" ;;
+esac
+
+case "$disk" in
+  *s[0-9]*) die "use the whole disk, not a partition: $disk" ;;
+esac
+
+if [ -z "$image" ]; then
+  image="$(ls -t "$ROOT"/dist/*.img.xz 2>/dev/null | head -n 1 || true)"
+fi
+
+[ -n "$image" ] || die "no image supplied and no dist/*.img.xz found"
+[ -f "$image" ] || die "image not found: $image"
+
+need_cmd diskutil
+need_cmd pv
+need_cmd xz
+need_cmd xzcat
+
+raw_size="$(xz --robot --list "$image" | awk -F '\t' '$1 == "totals" { print $5 }')"
+case "$raw_size" in
+  "" | *[!0-9]* ) die "could not determine uncompressed image size for: $image" ;;
+esac
+[ "$raw_size" -gt 0 ] 2>/dev/null || die "uncompressed image size must be greater than zero: $raw_size"
+
+info "selected image: $image"
+info "raw image size: $(format_bytes "$raw_size")"
+
+diskutil info "$disk"
+
+if [ "${YES:-0}" != "1" ]; then
+  printf 'About to erase and write %s to %s. Type YES to continue: ' "$image" "$disk" >&2
+  read -r answer
+  [ "$answer" = "YES" ] || die "aborted"
+fi
+
+rawdisk="/dev/r$(basename "$disk")"
+sudo -v
+
+info "unmounting $disk"
+diskutil unmountDisk "$disk"
+
+info "writing image to $rawdisk"
+xzcat "$image" | pv -f -s "$raw_size" -pterb | sudo dd of="$rawdisk" bs=4m
+
+info "flushing writes"
+sync
+
+info "ejecting $disk"
+diskutil eject "$disk"
+
+info "flashed $image to $disk"

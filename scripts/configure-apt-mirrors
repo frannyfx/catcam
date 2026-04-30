@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+SITE_CONFIG=${1:-"$ROOT/site/catcam.env"}
+APT_SOURCES_DIR=${2:-"$ROOT/.cache/catcam/apt"}
+
+load_optional_env_file "$SITE_CONFIG"
+validate_mirrors
+
+mkdir -p "$APT_SOURCES_DIR"
+
+cat > "$APT_SOURCES_DIR/trixie.sources" <<EOF
+X-IG-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Types: deb
+URIs: $CATCAM_DEBIAN_MIRROR
+Suites: trixie trixie-updates
+Components: main contrib non-free non-free-firmware
+
+Types: deb
+URIs: $CATCAM_DEBIAN_SECURITY_MIRROR
+Suites: trixie-security
+Components: main contrib non-free non-free-firmware
+EOF
+
+cat > "$APT_SOURCES_DIR/rpi-trixie.sources" <<EOF
+X-IG-Signed-By: /usr/share/keyrings/raspberrypi-archive-keyring.gpg
+Types: deb
+URIs: $CATCAM_RPI_MIRROR
+Suites: trixie
+Components: main
+EOF
+
+info "apt mirrors configured:"
+info "  Debian: $CATCAM_DEBIAN_MIRROR"
+info "  Debian security: $CATCAM_DEBIAN_SECURITY_MIRROR"
+info "  Raspberry Pi: $CATCAM_RPI_MIRROR"
+info "  sources: $APT_SOURCES_DIR"

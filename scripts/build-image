@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+load_versions
+
+[ "$(uname -s)" = "Linux" ] || die "build-image must run inside the Linux build VM; use make image on the Mac"
+
+case "$(uname -m)" in
+  aarch64|arm64) ;;
+  *) die "build VM must be arm64/aarch64, got $(uname -m)" ;;
+esac
+
+need_cmd curl
+need_cmd git
+need_cmd sha256sum
+need_cmd xz
+
+RPI_IMAGE_GEN_DIR=${RPI_IMAGE_GEN_DIR:-"${XDG_CACHE_HOME:-"$HOME/.cache"}/catcam/rpi-image-gen"}
+export RPI_IMAGE_GEN_DIR
+
+SITE_CONFIG=${SITE_CONFIG:-"$ROOT/site/catcam.env"}
+validate_site_config "$SITE_CONFIG" --check-key
+load_env_file "$SITE_CONFIG"
+
+CATCAM_HOSTNAME=${CATCAM_HOSTNAME:-catcam}
+CATCAM_USER=${CATCAM_USER:-catcam}
+
+mkdir -p "$ROOT/build/downloads" "$ROOT/dist"
+
+mediamtx_archive="$ROOT/build/downloads/$MEDIAMTX_ASSET_NAME"
+if [ ! -f "$mediamtx_archive" ]; then
+  curl -fL "$MEDIAMTX_ASSET_URL" -o "$mediamtx_archive.tmp"
+  printf '%s  %s\n' "$MEDIAMTX_ASSET_SHA256" "$mediamtx_archive.tmp" | sha256sum -c -
+  mv "$mediamtx_archive.tmp" "$mediamtx_archive"
+else
+  printf '%s  %s\n' "$MEDIAMTX_ASSET_SHA256" "$mediamtx_archive" | sha256sum -c -
+fi
+
+bash "$ROOT/scripts/fetch-rpi-image-gen"
+apt_sources_dir="$ROOT/.cache/catcam/apt"
+bash "$ROOT/scripts/configure-apt-mirrors" "$SITE_CONFIG" "$apt_sources_dir"
+
+if command -v systemd-analyze >/dev/null 2>&1; then
+  bash "$ROOT/scripts/verify-systemd-unit"
+fi
+
+ssh_pubkey="$(tr -d '\n' < "$CATCAM_SSH_PUBKEY")"
+image_name="catcam-rpi4-trixie-arm64"
+rpi_dir="$RPI_IMAGE_GEN_DIR"
+
+build_overrides=(
+  "IGconf_device_hostname=$CATCAM_HOSTNAME"
+  "IGconf_device_user1=$CATCAM_USER"
+  "IGconf_device_user1sudo=nopasswd"
+  "IGconf_ssh_pubkey_only=y"
+  "IGconf_ssh_pubkey_user1=$ssh_pubkey"
+  "IGconf_catcam_static_ip_cidr=$CATCAM_IPV4_CIDR"
+  "IGconf_catcam_static_gateway=$CATCAM_GATEWAY"
+  "IGconf_catcam_static_dns=$CATCAM_DNS"
+  "IGconf_catcam_apt_sources_dir=$apt_sources_dir"
+  "IGconf_catcam_mediamtx_asset_file=$mediamtx_archive"
+  "IGconf_catcam_mediamtx_asset_url=$MEDIAMTX_ASSET_URL"
+  "IGconf_catcam_mediamtx_asset_sha256=$MEDIAMTX_ASSET_SHA256"
+)
+
+(
+  cd "$rpi_dir"
+  ./rpi-image-gen build -S "$ROOT/catcam" -c catcam.yaml -- "${build_overrides[@]}"
+)
+
+raw_img="$rpi_dir/work/image-$image_name/$image_name.img"
+[ -f "$raw_img" ] || die "expected image not found: $raw_img"
+
+if [ "${SKIP_IMAGE_VERIFY:-0}" != "1" ]; then
+  bash "$ROOT/scripts/verify-image" "$raw_img"
+fi
+
+build_date="$(date -u +%Y%m%d)"
+if git -C "$ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
+  git_sha="$(git -C "$ROOT" rev-parse --short HEAD)"
+else
+  git_sha="uncommitted"
+fi
+
+artifact_base="catcam-rpi4-trixie-arm64-${build_date}-${git_sha}"
+artifact="$ROOT/dist/${artifact_base}.img.xz"
+
+xz -T0 -9 -c "$raw_img" > "$artifact"
+sha256sum "$artifact" > "$artifact.sha256"
+
+find "$rpi_dir/work/image-$image_name" -maxdepth 1 -type f \( -name '*.sbom' -o -name 'image.json' -o -name 'provisionmap.json' \) -exec cp {} "$ROOT/dist/" \;
+
+info "built $artifact"
+info "checksum $artifact.sha256"

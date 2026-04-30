@@ -1,0 +1,14 @@
+# METABEGIN
+# X-Env-Layer-Name: catcam-rpi-debian-trixie
+# X-Env-Layer-Provides: rpi-debian
+# X-Env-Layer-Desc: Raspberry Pi Debian Trixie APT repository using catcam mirror settings.
+# X-Env-Layer-Version: 1.0.0
+#
+# X-Env-VarRequires: IGconf_catcam_apt_sources_dir
+# METAEND
+---
+mmdebstrap:
+  mirrors:
+    - ${IGconf_catcam_apt_sources_dir}/rpi-trixie.sources
+  packages:
+    - raspberrypi-archive-keyring

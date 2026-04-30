@@ -1,0 +1,17 @@
+device:
+  layer: rpi4
+  hostname: catcam
+  user1: catcam
+  user1sudo: nopasswd
+  storage_type: sd
+
+image:
+  layer: catcam-image-rpios
+  boot_part_size: 200%
+  root_part_size: 500%
+  rootfs_type: ext4
+  name: catcam-rpi4-trixie-arm64
+
+layer:
+  base: catcam-trixie-minbase
+  catcam: catcam-runtime

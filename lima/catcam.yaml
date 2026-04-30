@@ -1,0 +1,38 @@
+# Generated into .cache/lima/catcam.yaml by scripts/lima-start.
+
+arch: "aarch64"
+cpus: 4
+memory: "8GiB"
+disk: "80GiB"
+
+images:
+  - location: "__LIMA_IMAGE_URL__"
+    arch: "aarch64"
+
+mountType: "virtiofs"
+mounts:
+  - location: "__REPO_ROOT__"
+    mountPoint: "/workspaces/catcam"
+    writable: true
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      export DEBIAN_FRONTEND=noninteractive
+      cat > /etc/apt/sources.list.d/debian.sources <<'EOF'
+      Types: deb
+      URIs: __CATCAM_DEBIAN_MIRROR__
+      Suites: trixie trixie-updates
+      Components: main
+      Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+      Types: deb
+      URIs: __CATCAM_DEBIAN_SECURITY_MIRROR__
+      Suites: trixie-security
+      Components: main
+      Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+      EOF
+      apt-get update
+      apt-get install -y ca-certificates curl git make sudo xz-utils

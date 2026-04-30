@@ -1,0 +1,25 @@
+[Unit]
+Description=mediamtx RTSP/WebRTC/HLS server
+Documentation=https://github.com/bluenviron/mediamtx
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mediamtx /usr/local/etc/mediamtx.yml
+
+# graceful restart on crash, generous backoff for the v4l2 device to release
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+KillMode=mixed
+
+# logs go to journald via stdout/stderr
+StandardOutput=journal
+StandardError=journal
+
+# resource hints
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

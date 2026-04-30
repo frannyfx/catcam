@@ -1,0 +1,135 @@
+# METABEGIN
+# X-Env-Layer-Name: catcam-runtime
+# X-Env-Layer-Category: application
+# X-Env-Layer-Desc: Catcam runtime packages, MediaMTX install, network config,
+#  GPIO shutdown, and read-only-root boot settings.
+# X-Env-Layer-Version: 1.0.0
+# X-Env-Layer-Requires: catcam-trixie-minbase
+#
+# X-Env-VarPrefix: catcam
+#
+# X-Env-Var-static_ip_cidr:
+# X-Env-Var-static_ip_cidr-Desc: Static IPv4 address with prefix length, e.g. 192.168.1.50/24.
+# X-Env-Var-static_ip_cidr-Required: y
+# X-Env-Var-static_ip_cidr-Valid: string
+# X-Env-Var-static_ip_cidr-Set: y
+#
+# X-Env-Var-static_gateway:
+# X-Env-Var-static_gateway-Desc: Static IPv4 gateway.
+# X-Env-Var-static_gateway-Required: y
+# X-Env-Var-static_gateway-Valid: string
+# X-Env-Var-static_gateway-Set: y
+#
+# X-Env-Var-static_dns:
+# X-Env-Var-static_dns-Desc: Comma-separated DNS server list.
+# X-Env-Var-static_dns-Required: y
+# X-Env-Var-static_dns-Valid: string
+# X-Env-Var-static_dns-Set: y
+#
+# X-Env-Var-mediamtx_asset_file:
+# X-Env-Var-mediamtx_asset_file-Desc: Local path to verified MediaMTX tarball.
+# X-Env-Var-mediamtx_asset_file-Required: n
+# X-Env-Var-mediamtx_asset_file-Valid: string-or-empty
+# X-Env-Var-mediamtx_asset_file-Set: y
+#
+# X-Env-Var-mediamtx_asset_url:
+# X-Env-Var-mediamtx_asset_url-Desc: Fallback MediaMTX tarball URL.
+# X-Env-Var-mediamtx_asset_url-Required: y
+# X-Env-Var-mediamtx_asset_url-Valid: string
+# X-Env-Var-mediamtx_asset_url-Set: y
+#
+# X-Env-Var-mediamtx_asset_sha256:
+# X-Env-Var-mediamtx_asset_sha256-Desc: SHA256 of the MediaMTX tarball.
+# X-Env-Var-mediamtx_asset_sha256-Required: y
+# X-Env-Var-mediamtx_asset_sha256-Valid: string
+# X-Env-Var-mediamtx_asset_sha256-Set: y
+#
+# METAEND
+---
+mmdebstrap:
+  packages:
+    - avahi-daemon
+    - ca-certificates
+    - curl
+    - ffmpeg
+    - network-manager
+    - openssh-server
+    - overlayroot
+    - raspi-config
+    - systemd-timesyncd
+    - watchdog
+  customize-hooks:
+    - |-
+      set -eu
+      archive="${IGconf_catcam_mediamtx_asset_file:-}"
+      cleanup=""
+      if [ -z "$archive" ] || [ ! -f "$archive" ]; then
+        cleanup="$(mktemp -d)"
+        archive="$cleanup/mediamtx.tar.gz"
+        curl -fsSL "$IGconf_catcam_mediamtx_asset_url" -o "$archive"
+      fi
+      printf '%s  %s\n' "$IGconf_catcam_mediamtx_asset_sha256" "$archive" | sha256sum -c -
+      extract_dir="$(mktemp -d)"
+      tar -xzf "$archive" -C "$extract_dir"
+      install -D -m 0755 "$extract_dir/mediamtx" "$1/usr/local/bin/mediamtx"
+      rm -rf "$extract_dir"
+      if [ -n "$cleanup" ]; then
+        rm -rf "$cleanup"
+      fi
+    - |-
+      set -eu
+      dns="$(printf '%s' "$IGconf_catcam_static_dns" | tr ',' ';')"
+      case "$dns" in
+        *';') ;;
+        *) dns="${dns};" ;;
+      esac
+      install -d -m 0755 "$1/etc/NetworkManager/system-connections"
+      cat > "$1/etc/NetworkManager/system-connections/catcam-eth0.nmconnection" <<- EOF
+      [connection]
+      id=catcam-eth0
+      type=ethernet
+      interface-name=eth0
+      autoconnect=true
+
+      [ethernet]
+
+      [ipv4]
+      method=manual
+      address1=${IGconf_catcam_static_ip_cidr},${IGconf_catcam_static_gateway}
+      dns=${dns}
+      may-fail=false
+
+      [ipv6]
+      method=ignore
+      EOF
+      chmod 0600 "$1/etc/NetworkManager/system-connections/catcam-eth0.nmconnection"
+    - |-
+      set -eu
+      printf '%s\n' "$IGconf_device_hostname" > "$1/etc/hostname"
+      if ! grep -qxF 'dtoverlay=gpio-shutdown' "$1/boot/firmware/config.txt"; then
+        cat >> "$1/boot/firmware/config.txt" <<- 'EOF'
+
+      [all]
+      # Catcam safe-shutdown button: GPIO3/pin 5 to GND/pin 6.
+      dtoverlay=gpio-shutdown
+      EOF
+      fi
+      if ! grep -qw 'overlayroot=tmpfs' "$1/boot/firmware/cmdline.txt"; then
+        tmp="$(mktemp)"
+        printf 'overlayroot=tmpfs ' > "$tmp"
+        cat "$1/boot/firmware/cmdline.txt" >> "$tmp"
+        install -m 0644 "$tmp" "$1/boot/firmware/cmdline.txt"
+        rm -f "$tmp"
+      fi
+    - |-
+      set -eu
+      chroot "$1" systemctl disable systemd-networkd.service systemd-networkd-wait-online.service 2>/dev/null || true
+      chroot "$1" systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service 2>/dev/null || true
+    - $BDEBSTRAP_HOOKS/enable-units "$1" NetworkManager
+    - $BDEBSTRAP_HOOKS/enable-units "$1" NetworkManager-wait-online
+    - $BDEBSTRAP_HOOKS/enable-units "$1" avahi-daemon
+    - $BDEBSTRAP_HOOKS/enable-units "$1" systemd-timesyncd
+    - |-
+      set -eu
+      install -d -m 0755 "$1/etc/systemd/system/multi-user.target.wants"
+      ln -sf ../mediamtx.service "$1/etc/systemd/system/multi-user.target.wants/mediamtx.service"

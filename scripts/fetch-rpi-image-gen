@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+load_versions
+
+need_cmd git
+
+if [ -z "${RPI_IMAGE_GEN_DIR:-}" ]; then
+  case "$(uname -s)" in
+    Linux) RPI_IMAGE_GEN_DIR="${XDG_CACHE_HOME:-"$HOME/.cache"}/catcam/rpi-image-gen" ;;
+    *) RPI_IMAGE_GEN_DIR="$ROOT/.cache/rpi-image-gen" ;;
+  esac
+fi
+export RPI_IMAGE_GEN_DIR
+mkdir -p "$(dirname "$RPI_IMAGE_GEN_DIR")"
+
+if [ ! -d "$RPI_IMAGE_GEN_DIR/.git" ]; then
+  git clone "$RPI_IMAGE_GEN_REPO" "$RPI_IMAGE_GEN_DIR"
+fi
+
+git -C "$RPI_IMAGE_GEN_DIR" fetch --tags --force origin
+git -C "$RPI_IMAGE_GEN_DIR" checkout --detach "$RPI_IMAGE_GEN_REF"
+
+info "rpi-image-gen ready at $RPI_IMAGE_GEN_DIR ($RPI_IMAGE_GEN_REF)"

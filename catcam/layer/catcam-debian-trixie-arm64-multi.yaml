@@ -1,0 +1,59 @@
+# METABEGIN
+# X-Env-Layer-Name: catcam-debian-trixie-arm64-multi
+# X-Env-Layer-Category: distribution
+# X-Env-Layer-Desc: Debian Trixie apt base for arm64 and armhf using catcam mirror settings.
+# X-Env-Layer-Version: 1.0.0
+# X-Env-Layer-Requires: locale-base
+#
+# X-Env-VarPrefix: catcam
+#
+# X-Env-Var-apt_sources_dir:
+# X-Env-Var-apt_sources_dir-Desc: Directory containing generated Deb822 apt source files for this build.
+# X-Env-Var-apt_sources_dir-Required: y
+# X-Env-Var-apt_sources_dir-Valid: string
+# X-Env-Var-apt_sources_dir-Set: y
+#
+# X-Env-VarRequires: IGconf_locale_timezone,
+#  IGconf_locale_default,
+#  IGconf_locale_keyboard_layout,
+#  IGconf_locale_keyboard_keymap,
+#  IGconf_catcam_apt_sources_dir
+# METAEND
+---
+mmdebstrap:
+  architectures:
+    - arm64 armhf
+  mode: auto
+  variant: apt
+  suite: trixie
+  mirrors:
+    - ${IGconf_catcam_apt_sources_dir}/trixie.sources
+  packages:
+    - linux-sysctl-defaults
+  essential-hooks:
+    - echo tzdata tzdata/Areas select "${IGconf_locale_timezone%%/*}"
+        | chroot $1 debconf-set-selections
+    - echo tzdata tzdata/Zones/"${IGconf_locale_timezone%%/*}" select "${IGconf_locale_timezone#*/}"
+        | chroot $1 debconf-set-selections
+    - echo locales locales/locales_to_be_generated multiselect "$IGconf_locale_default" UTF-8
+        | chroot $1 debconf-set-selections
+    - echo locales locales/default_environment_locale select "$IGconf_locale_default"
+        | chroot $1 debconf-set-selections
+    - echo keyboard-configuration keyboard-configuration/variant select "$IGconf_locale_keyboard_layout"
+        | chroot $1 debconf-set-selections
+    - echo keyboard-configuration keyboard-configuration/xkb-keymap select "$IGconf_locale_keyboard_keymap"
+        | chroot $1 debconf-set-selections
+    - printf "LANG=C.UTF-8\nLANGUAGE=C\n" > $1/etc/locale.conf
+  aptopts:
+    - APT::Install-Suggests "false"
+    - APT::Install-Recommends "false"
+  dpkgopts:
+    - path-exclude=/usr/share/man/*
+    - path-include=/usr/share/man/man[1-9]/*
+    - path-exclude=/usr/share/locale/*
+    - path-include=/usr/share/locale/locale.alias
+    - path-exclude=/usr/share/doc/*
+    - path-include=/usr/share/doc/*/copyright
+    - path-include=/usr/share/doc/*/changelog.Debian.*
+    - path-exclude=/usr/share/{doc,info,man,omf,help,gnome/help}/*
+    - path-exclude=/usr/share/lintian/*

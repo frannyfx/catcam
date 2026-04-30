@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+for script in "$ROOT"/scripts/*; do
+  [ -f "$script" ] || continue
+  bash -n "$script"
+done
+
+validate_site_config "$ROOT/site/catcam.env.example" --allow-missing-key
+
+for required in \
+  "$ROOT/AGENTS.md" \
+  "$ROOT/README.md" \
+  "$ROOT/FLASHING.md" \
+  "$ROOT/versions.lock" \
+  "$ROOT/catcam/config/catcam.yaml" \
+  "$ROOT/catcam/layer/catcam-debian-trixie-arm64-multi.yaml" \
+  "$ROOT/catcam/layer/catcam-rpi-debian-trixie.yaml" \
+  "$ROOT/catcam/layer/catcam-trixie-minbase.yaml" \
+  "$ROOT/catcam/layer/catcam.yaml" \
+  "$ROOT/catcam/image/catcam-rpios/image.yaml" \
+  "$ROOT/catcam/image/catcam-rpios/bdebstrap/customize10-pmap" \
+  "$ROOT/catcam/image/catcam-rpios/device/provisionmap-clear.json" \
+  "$ROOT/catcam/image/catcam-rpios/device/rootfs-overlay/etc/udev/rules.d/99-rpi-05-image.rules" \
+  "$ROOT/catcam/image/catcam-rpios/device/initramfs-tools/hooks/rpi-image-install" \
+  "$ROOT/scripts/configure-apt-mirrors" \
+  "$ROOT/scripts/prepare-site-config" \
+  "$ROOT/scripts/verify-sd-card" \
+  "$ROOT/catcam/layer/catcam.rootfs-overlay/etc/systemd/system/mediamtx.service"; do
+  [ -f "$required" ] || die "missing required repo file: $required"
+done
+
+grep -q 'overlayroot=tmpfs' "$ROOT/catcam/layer/catcam.yaml" || die "catcam layer does not configure overlayroot"
+grep -q 'dtoverlay=gpio-shutdown' "$ROOT/catcam/layer/catcam.yaml" || die "catcam layer does not configure GPIO shutdown"
+grep -q 'multi-user.target.wants/mediamtx.service' "$ROOT/catcam/layer/catcam.yaml" || die "catcam layer does not enable mediamtx"
+grep -q '/boot/firmware  vfat defaults,ro' "$ROOT/catcam/image/catcam-rpios/setup.sh" || die "custom image setup does not make boot read-only"
+grep -q 'ID_FS_LABEL}=="BOOT".*disk/by-slot/boot' "$ROOT/catcam/image/catcam-rpios/device/rootfs-overlay/etc/udev/rules.d/99-rpi-05-image.rules" || die "custom image is missing BOOT by-slot udev mapping"
+grep -q 'ID_FS_LABEL}=="ROOT".*disk/by-slot/system' "$ROOT/catcam/image/catcam-rpios/device/rootfs-overlay/etc/udev/rules.d/99-rpi-05-image.rules" || die "custom image is missing ROOT by-slot udev mapping"
+grep -q '99-rpi-05-image.rules' "$ROOT/catcam/image/catcam-rpios/device/initramfs-tools/hooks/rpi-image-install" || die "custom image initramfs hook does not include image udev mappings"
+
+if command -v systemd-analyze >/dev/null 2>&1; then
+  bash "$ROOT/scripts/verify-systemd-unit"
+else
+  warn "systemd-analyze not found; skipped unit verification"
+fi
+
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck "$ROOT"/scripts/*
+else
+  warn "shellcheck not found; skipped shellcheck"
+fi
+
+info "static checks ok"

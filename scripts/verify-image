@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+image=${1:-}
+[ -n "$image" ] || die "usage: scripts/verify-image path/to/image.img"
+[ -f "$image" ] || die "image not found: $image"
+
+need_cmd guestfish
+need_cmd lsinitramfs
+
+guest_cat() {
+  guestfish --ro -a "$image" -m /dev/sda2:/ -m /dev/sda1:/boot/firmware cat "$1"
+}
+
+guest_download() {
+  guestfish --ro -a "$image" -m /dev/sda2:/ -m /dev/sda1:/boot/firmware download "$1" "$2"
+}
+
+guest_is_file() {
+  guestfish --ro -a "$image" -m /dev/sda2:/ -m /dev/sda1:/boot/firmware is-file "$1" | grep -qx true
+}
+
+guest_is_symlink() {
+  guestfish --ro -a "$image" -m /dev/sda2:/ -m /dev/sda1:/boot/firmware is-symlink "$1" | grep -qx true
+}
+
+for path in \
+  /usr/bin/ffmpeg \
+  /usr/local/bin/mediamtx \
+  /usr/local/etc/mediamtx.yml \
+  /etc/systemd/system/mediamtx.service \
+  /etc/NetworkManager/system-connections/catcam-eth0.nmconnection \
+  /etc/udev/rules.d/99-rpi-05-image.rules \
+  /etc/ssh/sshd_config.d/10-catcam.conf; do
+  guest_is_file "$path" || die "missing expected file in image: $path"
+done
+
+guest_is_symlink /etc/systemd/system/multi-user.target.wants/mediamtx.service || die "mediamtx.service is not enabled"
+
+cmdline="$(guest_cat /boot/firmware/cmdline.txt)"
+config_txt="$(guest_cat /boot/firmware/config.txt)"
+fstab="$(guest_cat /etc/fstab)"
+service="$(guest_cat /etc/systemd/system/mediamtx.service)"
+image_rules="$(guest_cat /etc/udev/rules.d/99-rpi-05-image.rules)"
+
+printf '%s\n' "$cmdline" | grep -qw 'overlayroot=tmpfs' || die "cmdline.txt is missing overlayroot=tmpfs"
+printf '%s\n' "$config_txt" | grep -qxF 'dtoverlay=gpio-shutdown' || die "config.txt is missing dtoverlay=gpio-shutdown"
+printf '%s\n' "$fstab" | grep -Eq '/boot/firmware[[:space:]]+vfat[[:space:]]+defaults,ro' || die "/boot/firmware is not configured read-only in fstab"
+printf '%s\n' "$image_rules" | grep -q 'ID_FS_LABEL}=="BOOT".*disk/by-slot/boot' || die "image udev rules do not map BOOT to /dev/disk/by-slot/boot"
+printf '%s\n' "$image_rules" | grep -q 'ID_FS_LABEL}=="ROOT".*disk/by-slot/system' || die "image udev rules do not map ROOT to /dev/disk/by-slot/system"
+printf '%s\n' "$service" | grep -Eq '^Restart=(always|on-failure)$' || die "mediamtx.service is missing an automatic restart policy"
+printf '%s\n' "$service" | grep -qxF 'RestartSec=5' || die "mediamtx.service is missing RestartSec=5"
+
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+guest_download /boot/firmware/initramfs8 "$tmpdir/initramfs8"
+initramfs_listing="$(lsinitramfs "$tmpdir/initramfs8")"
+
+printf '%s\n' "$initramfs_listing" | grep -qx 'init' || die "initramfs8 is missing /init"
+printf '%s\n' "$initramfs_listing" | grep -qx 'etc/udev/rules.d/99-rpi-00-bootdev.rules' || die "initramfs8 is missing boot-device udev rules"
+printf '%s\n' "$initramfs_listing" | grep -qx 'etc/udev/rules.d/99-rpi-05-image.rules' || die "initramfs8 is missing image by-slot udev rules"
+printf '%s\n' "$initramfs_listing" | grep -qx 'scripts/init-bottom/overlayroot' || die "initramfs8 is missing overlayroot support"
+
+info "image verification ok"

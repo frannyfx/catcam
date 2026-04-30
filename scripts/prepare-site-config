@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+SOURCE_CONFIG=${1:-"$ROOT/site/catcam.env"}
+VM_CONFIG=${2:-"$ROOT/.cache/site/catcam.env"}
+VM_KEY_PATH=${VM_KEY_PATH:-.cache/ssh/catcam_authorized_key.pub}
+
+validate_site_config "$SOURCE_CONFIG" --check-key
+
+case "$CATCAM_SSH_PUBKEY" in
+  /*) host_key="$CATCAM_SSH_PUBKEY" ;;
+  *) host_key="$ROOT/$CATCAM_SSH_PUBKEY" ;;
+esac
+
+[ -r "$host_key" ] || die "CATCAM_SSH_PUBKEY is not readable: $CATCAM_SSH_PUBKEY"
+
+key_dest="$ROOT/$VM_KEY_PATH"
+mkdir -p "$(dirname "$key_dest")" "$(dirname "$VM_CONFIG")"
+cp "$host_key" "$key_dest"
+chmod 0644 "$key_dest"
+
+tmp_config="$VM_CONFIG.tmp"
+awk -v key_path="$VM_KEY_PATH" '
+  BEGIN { replaced = 0 }
+  /^[[:space:]]*CATCAM_SSH_PUBKEY=/ {
+    print "CATCAM_SSH_PUBKEY=" key_path
+    replaced = 1
+    next
+  }
+  { print }
+  END {
+    if (!replaced) {
+      print "CATCAM_SSH_PUBKEY=" key_path
+    }
+  }
+' "$SOURCE_CONFIG" > "$tmp_config"
+mv "$tmp_config" "$VM_CONFIG"
+
+info "prepared VM site config at $VM_CONFIG"
+info "copied public SSH key to $key_dest"
